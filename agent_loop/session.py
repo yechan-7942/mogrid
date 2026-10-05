@@ -81,3 +81,46 @@ def save_session(entries: list[str], path: str | None = None) -> None:
             json.dump(trim_session(entries), f, ensure_ascii=False, indent=2)
     except OSError as e:
         raise SessionError(f"세션 파일을 저장하는 중 오류가 발생했습니다: {path} ({e})")
+
+
+def list_sessions(directory: str | None = None) -> list[dict]:
+    """저장된 모든 프로젝트의 세션 요약. 최근에 쓴 것이 먼저 온다.
+
+    파일명은 경로의 구분자를 '-'로 바꾼 것이라 원래 경로를 정확히 복원할 수 없다(원래 이름에
+    '-'가 있었는지 알 수 없다). 그래서 이름은 복원하지 않고 파일 이름 그대로 보여준다.
+    """
+    directory = directory or SESSION_DIR
+    if not os.path.isdir(directory):
+        return []
+    sessions = []
+    for file_name in os.listdir(directory):
+        if not file_name.endswith(".json"):
+            continue
+        path = os.path.join(directory, file_name)
+        try:
+            entries = load_session(path)
+            mtime = os.path.getmtime(path)
+        except (SessionError, OSError):
+            entries, mtime = None, 0.0  # 손상된 파일도 목록에는 보여서 지울 수 있게 한다
+        sessions.append(
+            {
+                "name": file_name[: -len(".json")],
+                "path": path,
+                "entries": None if entries is None else len(entries),
+                "mtime": mtime,
+            }
+        )
+    return sorted(sessions, key=lambda s: s["mtime"], reverse=True)
+
+
+def delete_session(name: str, directory: str | None = None) -> None:
+    directory = directory or SESSION_DIR
+    # 이름은 list_sessions가 돌려준 값 중 하나여야 한다 — 임의 문자열을 경로에 붙이면
+    # ../ 로 세션 폴더 밖의 파일을 지울 수 있다.
+    match = next((s for s in list_sessions(directory) if s["name"] == name), None)
+    if match is None:
+        raise SessionError(f"그런 세션이 없습니다: {name}")
+    try:
+        os.remove(match["path"])
+    except OSError as e:
+        raise SessionError(f"세션 파일을 지우는 중 오류가 발생했습니다: {match['path']} ({e})")
