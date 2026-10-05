@@ -5,8 +5,11 @@ import unittest
 from unittest.mock import patch
 
 from agent_loop.loop import (
+    STUCK_ABORT_THRESHOLD,
     AgentLoopError,
+    add_edit_mismatch_context,
     add_not_found_hint,
+    duplicate_call_reason,
     build_system_prompt,
     claims_unverified_file_action,
     extract_json,
@@ -104,6 +107,23 @@ class RequiresConfirmationTests(unittest.TestCase):
         open(existing, "w").close()
         reason = requires_confirmation("write_file", {"path": "existing.txt", "content": "x"})
         self.assertIsNotNone(reason)
+
+    def test_overwrite_confirmation_includes_diff(self):
+        existing = os.path.join(self._tmpdir.name, "existing.txt")
+        with open(existing, "w", encoding="utf-8") as f:
+            f.write("keep\nold line\n")
+        reason = requires_confirmation(
+            "write_file", {"path": "existing.txt", "content": "keep\nnew line\n"}
+        )
+        self.assertIn("-old line", reason)
+        self.assertIn("+new line", reason)
+
+    def test_overwrite_confirmation_survives_binary_target(self):
+        existing = os.path.join(self._tmpdir.name, "bin.dat")
+        with open(existing, "wb") as f:
+            f.write(b"\xff\xfe\x00")
+        reason = requires_confirmation("write_file", {"path": "bin.dat", "content": "x"})
+        self.assertIn("기존 파일 덮어쓰기", reason)
 
     def test_write_file_outside_sandbox_does_not_require_confirmation(self):
         # call_tool 단계에서 어차피 ToolError로 막히므로 확인 단계에서는 그냥 통과시킨다.
@@ -425,3 +445,104 @@ class RunAgentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AddEditMismatchContextTests(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._env = patch.dict(os.environ, {PROJECT_ROOT_ENV: self._tmpdir.name})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmpdir.cleanup()
+
+    def _write(self, name, content):
+        with open(os.path.join(self._tmpdir.name, name), "w", encoding="utf-8") as f:
+            f.write(content)
+
+    def test_appends_current_file_content_on_mismatch(self):
+        self._write("a.py", "real content\n")
+        result = add_edit_mismatch_context(
+            "edit_file", {"path": "a.py"}, "에러: old_string을 파일에서 찾을 수 없습니다: a.py"
+        )
+        self.assertIn("real content", result)
+
+    def test_long_file_is_truncated_with_notice(self):
+        self._write("big.txt", "x" * 10000)
+        result = add_edit_mismatch_context(
+            "edit_file", {"path": "big.txt"}, "에러: old_string을 파일에서 찾을 수 없습니다: big.txt"
+        )
+        self.assertLess(len(result), 3000)
+        self.assertIn("offset/limit", result)
+
+    def test_other_errors_and_tools_are_untouched(self):
+        self._write("a.py", "x")
+        for tool, text in [
+            ("edit_file", "에러: old_string이 파일 안에 2번 등장합니다"),
+            ("read_file", "에러: old_string을 파일에서 찾을 수 없습니다"),
+        ]:
+            self.assertEqual(add_edit_mismatch_context(tool, {"path": "a.py"}, text), text)
+
+    def test_unreadable_file_keeps_original_error(self):
+        text = "에러: old_string을 파일에서 찾을 수 없습니다: gone.py"
+        self.assertEqual(add_edit_mismatch_context("edit_file", {"path": "gone.py"}, text), text)
+
+
+class DuplicateCallReasonTests(unittest.TestCase):
+    def test_readonly_tool_identical_to_last_call_is_blocked(self):
+        key = ("read_file", '{"path": "a.py"}')
+        self.assertIsNotNone(duplicate_call_reason("read_file", {"path": "a.py"}, key, set()))
+
+    def test_readonly_tool_with_different_last_call_is_allowed(self):
+        key = ("read_file", '{"path": "b.py"}')
+        self.assertIsNone(duplicate_call_reason("read_file", {"path": "a.py"}, key, set()))
+
+    def test_previously_failed_call_is_blocked(self):
+        key = ("edit_file", '{"new_string": "b", "old_string": "a", "path": "x"}')
+        args = {"path": "x", "old_string": "a", "new_string": "b"}
+        self.assertIsNotNone(duplicate_call_reason("edit_file", args, None, {key}))
+
+    def test_commands_and_polling_are_never_blocked(self):
+        for tool in ("run_command", "check_process"):
+            args = {"command": "pytest"}
+            key = (tool, '{"command": "pytest"}')
+            self.assertIsNone(duplicate_call_reason(tool, args, key, {key}))
+
+
+class RunAgentStuckRecoveryTests(unittest.TestCase):
+    @patch("agent_loop.loop.call_tool")
+    @patch("agent_loop.loop.call_llm")
+    def test_identical_readonly_call_is_not_executed_twice(self, mock_call_llm, mock_call_tool):
+        call = json.dumps({"tool": "list_files", "args": {"path": "."}})
+        mock_call_llm.side_effect = [call, call, json.dumps({"final": "끝"})]
+        mock_call_tool.return_value = "a.txt"
+        self.assertEqual(run_agent("작업"), "끝")
+        mock_call_tool.assert_called_once()
+        self.assertIn("똑같은 호출", mock_call_llm.call_args_list[2].args[0])
+
+    @patch("agent_loop.loop.call_llm")
+    def test_endless_invalid_json_aborts_early(self, mock_call_llm):
+        mock_call_llm.return_value = "JSON이 아닌 응답"
+        with self.assertRaises(AgentLoopError) as ctx:
+            run_agent("작업", max_steps=50)
+        self.assertEqual(mock_call_llm.call_count, STUCK_ABORT_THRESHOLD)
+        self.assertIn("연속", str(ctx.exception))
+
+    @patch("agent_loop.loop.call_llm")
+    def test_nudge_appears_after_three_failures(self, mock_call_llm):
+        mock_call_llm.side_effect = ["x", "x", "x", json.dumps({"final": "보고"})]
+        run_agent("작업")
+        self.assertIn("연속으로 3번 실패", mock_call_llm.call_args_list[3].args[0])
+
+    @patch("agent_loop.loop.call_tool")
+    @patch("agent_loop.loop.call_llm")
+    def test_success_resets_failure_streak(self, mock_call_llm, mock_call_tool):
+        mock_call_llm.side_effect = (
+            ["x"] * 2
+            + [json.dumps({"tool": "make_dir", "args": {"path": "d"}})]
+            + ["x"] * 2
+            + [json.dumps({"final": "끝"})]
+        )
+        mock_call_tool.return_value = "ok"
+        self.assertEqual(run_agent("작업"), "끝")

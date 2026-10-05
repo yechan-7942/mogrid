@@ -2,6 +2,7 @@ import argparse
 import os
 import sys
 import webbrowser
+from datetime import datetime
 from getpass import getpass, getuser
 from typing import Callable
 
@@ -11,7 +12,10 @@ from agent_loop.loop import AgentLoopError, run_agent
 from agent_loop.session import (
     MAX_SESSION_ENTRIES,
     SessionError,
+    delete_session,
+    list_sessions,
     load_session,
+    session_file_path,
     save_session,
     session_prompt_entries,
     trim_session,
@@ -21,8 +25,12 @@ from banner import render_welcome_banner
 from colors import bold, cyan, dim, green, red, yellow
 from router.fallback import PROVIDERS, AllProvidersFailedError
 from router.health_check import run_all_checks
-from router.usage import UsageError, load_usage
-from tools.skills import discover_skills, global_skills_dir, project_skills_dir
+from evals.run_evals import run_evals
+from evals.tasks import TASKS
+from router.smoke import run_smoke_tests
+from router.usage import COOLDOWN_SECONDS, UsageError, is_tripped, load_usage
+from tools.skills import SkillError, create_skill, discover_skills, global_skills_dir, project_skills_dir
+from tools.undo import UndoError, undo_last_run
 
 try:
     # import만 해도 input()이 readline 줄 편집을 쓴다. 없으면 터미널 기본 편집이
@@ -142,6 +150,13 @@ def run_status() -> int:
         last_used = record.get("last_used") or "-"
 
         print(f"[{green('사용됨')}] {label}: {today} / {total} (마지막 성공: {last_used})")
+        if is_tripped(record):
+            print(
+                yellow(
+                    f"    연속 {record['consecutive_fail']}회 실패 중이라 "
+                    f"{COOLDOWN_SECONDS // 60}분간 후순위로 밀려 있습니다."
+                )
+            )
         if record.get("last_error"):
             last_failed = record.get("last_failed")
             if not last_failed:
@@ -153,6 +168,86 @@ def run_status() -> int:
             print(dim(f"    마지막 실패 사유 ({when}): {record['last_error'][:200]}"))
 
     print(dim("\n실제 provider 쪽 잔여 할당량이 아니라, mogrid를 거쳐 호출된 횟수입니다."))
+    return 0
+
+
+_SMOKE_COLORS = {"ok": green, "bad_format": red, "error": red, "skipped": dim}
+_SMOKE_LABELS = {"ok": "OK", "bad_format": "형식 불량", "error": "에러", "skipped": "건너뜀"}
+
+
+def run_smoke() -> int:
+    print(bold(cyan("provider별 실제 호출 점검 (호출 한도를 소량 사용합니다)\n")))
+    exit_code = 0
+    for name, status, detail, seconds in run_smoke_tests():
+        color = _SMOKE_COLORS.get(status, dim)
+        print(f"[{color(_SMOKE_LABELS.get(status, status))}] {name} ({seconds:.1f}초): {detail}")
+        if status in ("bad_format", "error"):
+            exit_code = 1
+    return exit_code
+
+
+def run_eval(args: list[str]) -> int:
+    known = {t.name for t in TASKS}
+    unknown = [a for a in args if a not in known]
+    if unknown:
+        print(red(f"[에러] 알 수 없는 평가 작업: {', '.join(unknown)}"), file=sys.stderr)
+        print(f"사용 가능: {', '.join(sorted(known))}", file=sys.stderr)
+        return 1
+    print(bold(cyan("고정 작업 세트 평가 (실제 LLM을 호출합니다)\n")))
+    results = run_evals(args or None)
+    for name, ok, detail, seconds in results:
+        label = green("통과") if ok else red("실패")
+        suffix = f" - {detail}" if detail else ""
+        print(f"[{label}] {name} ({seconds:.1f}초){suffix}")
+    passed = sum(1 for _, ok, _, _ in results if ok)
+    print(f"\n{passed}/{len(results)} 통과")
+    return 0 if passed == len(results) else 1
+
+
+def run_sessions(args: list[str]) -> int:
+    if args[:1] == ["delete"]:
+        if len(args) != 2:
+            print(red("[에러] 사용법: mogrid sessions delete <세션 이름>"), file=sys.stderr)
+            return 1
+        try:
+            delete_session(args[1])
+        except SessionError as e:
+            print(red(f"[에러] {e}"), file=sys.stderr)
+            return 1
+        print(f"세션을 삭제했습니다: {args[1]}")
+        return 0
+    if args:
+        print(red("[에러] 사용법: mogrid sessions [delete <세션 이름>]"), file=sys.stderr)
+        return 1
+
+    sessions = list_sessions()
+    print(bold(cyan("프로젝트별 저장된 세션\n")))
+    if not sessions:
+        print(dim("저장된 세션이 없습니다."))
+        return 0
+    current = os.path.splitext(os.path.basename(session_file_path()))[0]
+    for item in sessions:
+        marker = green(" (현재 프로젝트)") if item["name"] == current else ""
+        count = "손상됨" if item["entries"] is None else f"{item['entries']}개 기록"
+        when = datetime.fromtimestamp(item["mtime"]).strftime("%Y-%m-%d %H:%M") if item["mtime"] else "-"
+        print(f"{item['name']}{marker}: {count}, 마지막 수정 {when}")
+    print(dim("\n현재 프로젝트의 세션은 자동으로 이어받습니다. 지우려면: mogrid sessions delete <이름>"))
+    return 0
+
+
+def run_skills_new(args: list[str]) -> int:
+    scope = "global" if "--global" in args else "project"
+    names = [a for a in args if a != "--global"]
+    if len(names) != 1:
+        print(red("[에러] 사용법: mogrid skills new <이름> [--global]"), file=sys.stderr)
+        return 1
+    try:
+        path = create_skill(names[0], scope)
+    except SkillError as e:
+        print(red(f"[에러] {e}"), file=sys.stderr)
+        return 1
+    print(f"스킬 템플릿을 만들었습니다: {path}")
+    print(dim("TODO 부분(description과 본문)을 직접 채워야 모델이 제대로 쓸 수 있습니다."))
     return 0
 
 
@@ -183,8 +278,37 @@ def run_skills() -> int:
     return 1 if errors else 0
 
 
+def run_undo() -> int:
+    try:
+        report = undo_last_run()
+    except UndoError as e:
+        print(red(f"[에러] {e}"), file=sys.stderr)
+        return 1
+    print(bold(cyan("마지막 작업이 바꾼 파일을 되돌렸습니다\n")))
+    for line in report:
+        print(f"  {line}")
+    print(dim("\nrun_command로 실행한 명령의 부수효과(패키지 설치, git 조작 등)는 되돌리지 않습니다."))
+    return 0
+
+
+def _colorize_diff(text: str) -> str:
+    lines = []
+    for line in text.split("\n"):
+        if line.startswith(("+++", "---")):
+            lines.append(bold(line))
+        elif line.startswith("+"):
+            lines.append(green(line))
+        elif line.startswith("-"):
+            lines.append(red(line))
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def interactive_confirm(reason: str) -> bool:
-    answer = read_line(f"\n{yellow(bold('[확인 필요]'))} {reason}\n진행할까요? (y/N): ").strip().lower()
+    answer = read_line(
+        f"\n{yellow(bold('[확인 필요]'))} {_colorize_diff(reason)}\n진행할까요? (y/N): "
+    ).strip().lower()
     return answer == "y"
 
 
@@ -312,6 +436,15 @@ def run_interactive() -> None:
         if task == "skills":
             run_skills()
             continue
+        if task.startswith("skills new "):
+            run_skills_new(task.split()[2:])
+            continue
+        if task == "undo":
+            run_undo()
+            continue
+        if task == "sessions":
+            run_sessions([])
+            continue
         result = run_task(task, session_history, confirm=interactive_confirm)
         if result is not None:
             session_history.append(f"작업: {task}\n결과: {result}")
@@ -327,8 +460,18 @@ def main() -> None:
         sys.exit(run_check_models())
     if len(sys.argv) >= 2 and sys.argv[1] == "status":
         sys.exit(run_status())
+    if len(sys.argv) >= 3 and sys.argv[1] == "skills" and sys.argv[2] == "new":
+        sys.exit(run_skills_new(sys.argv[3:]))
     if len(sys.argv) >= 2 and sys.argv[1] == "skills":
         sys.exit(run_skills())
+    if len(sys.argv) >= 2 and sys.argv[1] == "smoke":
+        sys.exit(run_smoke())
+    if len(sys.argv) >= 2 and sys.argv[1] == "eval":
+        sys.exit(run_eval(sys.argv[2:]))
+    if len(sys.argv) >= 2 and sys.argv[1] == "sessions":
+        sys.exit(run_sessions(sys.argv[2:]))
+    if len(sys.argv) >= 2 and sys.argv[1] == "undo":
+        sys.exit(run_undo())
 
     parser = argparse.ArgumentParser(
         prog="mogrid",
@@ -341,7 +484,7 @@ def main() -> None:
         help="한 번 실행할 작업 설명. 생략하면 대화형 모드로 진입한다. "
         "'setup'을 주면 provider API 키 설정 마법사를, 'check-models'를 주면 "
         "각 provider의 기본 모델이 아직 살아있는지, 'status'를 주면 provider별 "
-        "호출 사용량을, 'skills'를 주면 등록된 스킬 목록을 확인한다.",
+        "호출 사용량을, 'skills'를 주면 등록된 스킬 목록을, 'undo'를 주면 마지막 작업이 바꾼 파일을 되돌리고, 'sessions'를 주면 프로젝트별 저장된 세션을 보거나 지우고, 'smoke'를 주면 각 provider를 실제로 한 번 호출해 tool 호출 JSON 형식으로 답하는지, 'eval'을 주면 고정 작업 세트로 에이전트 품질을 점검한다.",
     )
     parser.add_argument(
         "--yes",

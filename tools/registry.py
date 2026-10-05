@@ -9,8 +9,11 @@ from tools.file_tools import (
     search_files,
     write_file,
 )
+from tools.sandbox import PathEscapesProjectRoot
+from tools.sandbox import resolve_path as _sandbox_resolve_path
 from tools.skills import load_skill
 from tools.task_tracker import update_task_list
+from tools.undo import snapshot
 
 TOOL_SCHEMAS = [
     {
@@ -144,9 +147,18 @@ TOOLS = {
 }
 
 
+# 이 tool들이 파일 내용을 바꾸므로, 실행 직전에 원본을 백업해 `mogrid undo`로 되돌릴 수 있게 한다.
+SNAPSHOT_TOOLS = {"write_file", "edit_file", "append_file"}
+
+
 def call_tool(name: str, args: dict) -> str:
     if name not in TOOLS:
         raise ToolError(f"알 수 없는 tool입니다: {name}")
+    if name in SNAPSHOT_TOOLS and isinstance(args.get("path"), str):
+        try:
+            snapshot(_sandbox_resolve_path(args["path"]))
+        except PathEscapesProjectRoot:
+            pass  # 샌드박스 밖 경로는 tool 본체가 에러로 막는다
     try:
         return TOOLS[name](**args)
     except TypeError as e:

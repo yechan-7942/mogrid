@@ -79,7 +79,14 @@ mogrid setup           # provider API 키 설정 마법사
 mogrid check-models    # provider별 기본 모델이 아직 살아있는지 점검
 mogrid status          # provider별 호출 사용량
 mogrid skills          # 등록된 스킬 목록
+mogrid skills new 이름  # 스킬 템플릿 생성 (--global이면 전역)
+mogrid undo            # 마지막 작업이 바꾼 파일을 작업 전 상태로 복구
+mogrid sessions        # 프로젝트별 저장된 세션 목록 (delete <이름>으로 삭제)
+mogrid smoke           # 각 provider를 실제로 한 번 호출해 tool 호출 JSON 형식으로 답하는지 점검
+mogrid eval            # 고정 작업 세트로 에이전트 품질 점검 (실제 LLM 호출)
 ```
+
+`undo`, `sessions`는 대화형 모드에서도 같은 이름으로 쓸 수 있다.
 
 대화형 모드로 들어가면 환영 배너에서 provider 설정 현황과 현재 작업 디렉터리를
 보여준다. `check-models`는 각 provider의 `/models` 목록을 실제로 조회해서 코드에
@@ -123,6 +130,36 @@ notes.txt에 한 줄을 추가했고, git status로 반영된 것을 확인했�
 첫 provider(groq)가 실패해도 라우터가 자동으로 gemini로 넘어가고, 기존 내용을
 보존하는 `append_file`은 확인 없이 바로 실행되지만 `run_command`는 확인을 거친다.
 
+## 안전장치와 복구
+
+- **되돌리기**: 에이전트가 파일을 바꿀 때마다 작업 직전 원본을 `~/.mogrid/undo/`에
+  백업한다(프로젝트당 최근 10개 작업). `mogrid undo`가 마지막 작업의 변경을 전부
+  되돌린다 — 수정한 파일은 복원하고, 작업 중 새로 만든 파일은 삭제한다. 백업을 못 만들면
+  파일 수정 자체를 멈춘다. `run_command`의 부수효과(패키지 설치, git 조작)는 되돌리지 못한다.
+- **diff 미리보기**: 기존 파일 덮어쓰기 확인에 현재 내용 대비 변경 diff가 같이 뜬다.
+- **위험 명령 경고**: `git push --force`, `git reset --hard`, `git clean -f`, `docker rm`,
+  `pip uninstall`, `npm publish`, 쓰기 `curl` 같은 되돌리기 어려운 명령은 확인창에 `⚠ 위험`이
+  붙고, `MOGRID_AUTO_APPROVE_COMMANDS=1`이어도 항상 묻는다(`--yes`는 그 실행에 대한
+  명시적 동의라 그대로 존중).
+- **헛도는 루프 차단**: 직전과 똑같은 읽기 호출이나 이미 실패한 호출을 반복하면 실행하지 않고
+  알려주고, 같은 종류의 실패가 8번 연속되면 남은 스텝을 태우지 않고 멈춘다. `edit_file`이
+  old_string을 못 찾으면 현재 파일 내용을 에러에 붙여서 돌려준다.
+- **provider 서킷 브레이커**: 연속 3번 실패한 provider는 10분간 체인 맨 뒤로 밀린다
+  (제외가 아니라 후순위라, 나머지가 다 죽으면 여전히 시도한다). `mogrid status`에 표시된다.
+
+## 선택 기능
+
+`.env`에서 켠다.
+
+| 변수 | 효과 |
+|---|---|
+| `MOGRID_AUTO_VERIFY=1` | 파일을 고친 뒤 최종 답변 전에 테스트를 자동 실행(`package.json`의 test 스크립트, pytest 설정, `tests/`의 unittest를 감지). 실패하면 출력을 모델에게 돌려줘 고치게 한다(최대 3회). 실행은 일반 `run_command`와 같은 확인을 거친다. |
+| `MOGRID_VERIFY_COMMAND` | 자동 검증에 쓸 명령을 직접 지정(허용 명령어만). 설정하면 `MOGRID_AUTO_VERIFY` 없이도 켜진다. |
+
+프로젝트 루트에 `MOGRID.md`를 두면 그 내용(최대 2000자)이 항상 시스템 프롬프트에 실린다 — 코딩
+규칙, 테스트 방법처럼 매번 적용돼야 하는 지침용이다. 매 스텝 재전송되므로 짧게 쓸 것. 스킬처럼 남이
+쓴 저장소의 파일은 지시문이니 확인하고 쓰는 게 안전하다(응답 형식과 규칙을 바꿀 권한은 없다고 프롬프트에 명시한다).
+
 ## 스킬
 
 매번 같은 설명을 반복하는 대신, 작업 절차를 마크다운으로 적어두면 모델이 관련된
@@ -150,7 +187,9 @@ $ mogrid "NVIDIA 말고 Together AI도 폴백에 추가해줘"
 
 **위치** — 프로젝트별 `.mogrid/skills/`와 전역 `~/.mogrid/skills/`(`MOGRID_SKILLS_DIR`로
 변경 가능). 이름이 같으면 프로젝트 쪽이 이긴다. 파일 이름이 곧 스킬 이름이고,
-참고 파일을 같이 두고 싶으면 `<이름>/SKILL.md` 형태도 된다.
+참고 파일을 같이 두고 싶으면 `<이름>/SKILL.md` 형태도 된다 — 프로젝트 스킬이면 `load_skill`이
+같은 폴더의 다른 파일 목록을 모델에게 알려준다(전역 스킬 폴더는 샌드박스 밖이라 알리지 않는다).
+`mogrid skills new <이름>`으로 템플릿을 만들 수 있다.
 
 **왜 `description`이 중요한가** — mogrid는 스킬 **본문을 프롬프트에 넣지 않는다.**
 이름과 `description` 한 줄만 항상 보여주고, 본문은 모델이 `load_skill`을 호출했을 때만
@@ -171,9 +210,10 @@ $ mogrid "NVIDIA 말고 Together AI도 폴백에 추가해줘"
 |---|---|
 | `router/` | provider별 API 클라이언트 + 폴백 로직, provider별 모델 가용성 점검(`health_check.py`) |
 | `agent_loop/` | 요청-응답-tool실행 루프, 세션 영속성/요약 |
-| `tools/` | 모델이 호출하는 파일 조작/명령 실행/작업 추적 tool들, 스킬 탐색/로드(`skills.py`) |
+| `tools/` | 모델이 호출하는 파일 조작/명령 실행/작업 추적 tool들, 스킬 탐색/로드(`skills.py`), 되돌리기(`undo.py`), 위험 명령 판정(`risky_commands.py`), 자동 검증(`verify.py`) |
 | `tests/` | unittest 테스트 스위트 (provider별, tool별, agent_loop, session, skills) |
-| `main.py` | CLI 진입점 (대화형 모드 / 한 번 실행 모드 / `setup` / `check-models` / `status` / `skills`) |
+| `evals/` | 고정 작업 세트 + 실행기 (`mogrid eval`) |
+| `main.py` | CLI 진입점 (대화형 모드 / 한 번 실행 모드 / `setup` / `check-models` / `status` / `skills` / `undo` / `sessions` / `smoke` / `eval`) |
 | `.mogrid/skills/` | 이 저장소에서 쓰는 스킬 (작업 절차를 적어둔 마크다운) |
 | `banner.py` | 대화형 모드 시작 시 보여주는 환영 배너 |
 | `colors.py` | 터미널 컬러 출력 (TTY/`NO_COLOR` 자동 감지) |
