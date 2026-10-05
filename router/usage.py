@@ -30,7 +30,30 @@ def _empty_record() -> dict:
         "last_used": None,
         "last_error": None,
         "last_failed": None,
+        "consecutive_fail": 0,
     }
+
+
+# 서킷 브레이커: 연속으로 TRIP_THRESHOLD번 실패한 provider는 COOLDOWN_SECONDS 동안 체인의
+# 맨 뒤로 미룬다(제외가 아니라 후순위 — 나머지가 전부 실패하면 여전히 시도한다). 계속 죽어
+# 있는 provider(키 만료, 서버 장애, codex/ollama의 긴 타임아웃)를 매 스텝 맨 앞에서 두드리느라
+# 스텝마다 시간만 버리는 걸 막는다. 상태를 usage.json에 두는 이유: 한 번 실행 모드는 매번 새
+# 프로세스라, 메모리에만 두면 학습한 게 다음 실행에 전달되지 않는다.
+TRIP_THRESHOLD = 3
+COOLDOWN_SECONDS = 600
+
+
+def is_tripped(record: dict | None, now: datetime | None = None) -> bool:
+    if not record or record.get("consecutive_fail", 0) < TRIP_THRESHOLD:
+        return False
+    last_failed = record.get("last_failed")
+    if not last_failed:
+        return False
+    try:
+        failed_at = datetime.fromisoformat(last_failed)
+    except ValueError:
+        return False
+    return ((now or datetime.now()) - failed_at).total_seconds() < COOLDOWN_SECONDS
 
 
 def load_usage(path: str | None = None) -> dict:
@@ -82,7 +105,9 @@ def _record(provider: str, *, success: bool, error_text: str | None) -> None:
         record["total_success"] += 1
         record["today_success"] += 1
         record["last_used"] = datetime.now().isoformat(timespec="seconds")
+        record["consecutive_fail"] = 0
     else:
+        record["consecutive_fail"] = record.get("consecutive_fail", 0) + 1
         record["total_fail"] += 1
         record["today_fail"] += 1
         record["last_error"] = error_text

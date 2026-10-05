@@ -5,7 +5,7 @@ from router.mistral_client import MistralError, call_mistral
 from router.nvidia_client import NvidiaError, call_nvidia
 from router.ollama_client import OllamaError, call_ollama
 from router.openrouter_client import OpenRouterError, call_openrouter
-from router.usage import record_failure, record_success
+from router.usage import UsageError, is_tripped, load_usage, record_failure, record_success
 
 PROVIDERS = [
     ("groq", call_groq, GroqError),
@@ -50,13 +50,25 @@ def _rotation_start_indices() -> list[int]:
     return indices or list(range(len(PROVIDERS)))
 
 
+def _demote_tripped(order: list) -> list:
+    # 연속 실패 중인 provider는 맨 뒤로 보낸다. 빼지는 않는다 — 나머지가 다 죽었을 때는
+    # 그래도 마지막 수단이기 때문이다.
+    try:
+        usage = load_usage()
+    except UsageError:
+        return order  # 기록을 못 읽는다고 호출을 막을 이유는 없다
+    healthy = [p for p in order if not is_tripped(usage.get(p[0]))]
+    tripped = [p for p in order if is_tripped(usage.get(p[0]))]
+    return healthy + tripped
+
+
 def call_llm(prompt: str) -> str:
     global _rotation
     failures = []
     candidates = _rotation_start_indices()
     start = candidates[_rotation % len(candidates)]
     _rotation += 1
-    order = PROVIDERS[start:] + PROVIDERS[:start]
+    order = _demote_tripped(PROVIDERS[start:] + PROVIDERS[:start])
 
     for name, call_fn, error_cls in order:
         try:

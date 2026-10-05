@@ -266,3 +266,79 @@ class RotationExclusionTests(UsageIsolatedTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CircuitBreakerTests(UsageIsolatedTestCase):
+    def setUp(self):
+        super().setUp()
+        fallback._reset_rotation()
+
+    def _calls(self):
+        order = []
+
+        def make(name, ok):
+            def fn(prompt):
+                order.append(name)
+                if not ok:
+                    raise FakeProviderError("실패")
+                return "ok"
+
+            return fn
+
+        return order, make
+
+    def test_repeatedly_failing_provider_is_demoted_to_the_end(self):
+        order, make = self._calls()
+        providers = [
+            ("bad", make("bad", False), FakeProviderError),
+            ("good", make("good", True), FakeProviderError),
+        ]
+        with patch("router.fallback.PROVIDERS", providers), patch(
+            "router.fallback.ROTATION_EXCLUDED", {"good"}
+        ):
+            for _ in range(3):
+                call_llm("x")
+            order.clear()
+            call_llm("x")
+        # 임계값에 닿은 뒤에는 bad를 건너뛰고 good이 바로 응답한다.
+        self.assertEqual(order, ["good"])
+
+    def test_demoted_provider_is_still_tried_as_last_resort(self):
+        order, make = self._calls()
+        providers = [
+            ("bad1", make("bad1", False), FakeProviderError),
+            ("bad2", make("bad2", False), FakeProviderError),
+        ]
+        with patch("router.fallback.PROVIDERS", providers):
+            for _ in range(3):
+                with self.assertRaises(AllProvidersFailedError):
+                    call_llm("x")
+            order.clear()
+            with self.assertRaises(AllProvidersFailedError):
+                call_llm("x")
+        self.assertEqual(sorted(order), ["bad1", "bad2"])
+
+    def test_success_resets_the_streak(self):
+        from router.usage import is_tripped, record_failure, record_success
+
+        for _ in range(2):
+            record_failure("p", "e")
+        record_success("p")
+        record_failure("p", "e")
+        self.assertFalse(is_tripped(load_usage()["p"]))
+
+    def test_trip_expires_after_cooldown(self):
+        from datetime import datetime, timedelta
+
+        from router.usage import COOLDOWN_SECONDS, TRIP_THRESHOLD, is_tripped
+
+        record = {"consecutive_fail": TRIP_THRESHOLD, "last_failed": "2026-01-01T00:00:00"}
+        failed_at = datetime.fromisoformat(record["last_failed"])
+        self.assertTrue(is_tripped(record, failed_at + timedelta(seconds=COOLDOWN_SECONDS - 1)))
+        self.assertFalse(is_tripped(record, failed_at + timedelta(seconds=COOLDOWN_SECONDS + 1)))
+
+    def test_legacy_record_without_counter_is_not_tripped(self):
+        from router.usage import is_tripped
+
+        self.assertFalse(is_tripped({"total_fail": 50, "last_failed": "2026-10-05T00:00:00"}))
+        self.assertFalse(is_tripped(None))
