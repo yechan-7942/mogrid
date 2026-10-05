@@ -8,6 +8,7 @@ from tools.skills import (
     MAX_SKILL_BODY_CHARS,
     GLOBAL_SKILLS_DIR_ENV,
     SkillError,
+    create_skill,
     discover_skills,
     load_skill,
     parse_frontmatter,
@@ -205,6 +206,69 @@ class LoadSkillTests(SkillsTestCase):
     def test_surrounding_whitespace_is_tolerated(self):
         self.write_skill(self.project_skills, "run-tests", VALID_SKILL)
         self.assertIn("unittest", load_skill(" run-tests "))
+
+
+class ReferenceFilesTests(SkillsTestCase):
+    def _dir_skill(self, base, name):
+        d = os.path.join(base, name)
+        os.makedirs(d)
+        with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write(VALID_SKILL)
+        return d
+
+    def test_project_dir_skill_lists_sibling_files_relative_to_project(self):
+        d = self._dir_skill(self.project_skills, "run-tests")
+        with open(os.path.join(d, "template.txt"), "w") as f:
+            f.write("x")
+        result = load_skill("run-tests")
+        self.assertIn(os.path.join(".mogrid", "skills", "run-tests", "template.txt"), result)
+        self.assertNotIn("SKILL.md\n", result.split("[이 스킬의 참고 파일")[1])
+
+    def test_no_siblings_adds_no_note(self):
+        self._dir_skill(self.project_skills, "run-tests")
+        self.assertNotIn("참고 파일", load_skill("run-tests"))
+
+    def test_global_skill_siblings_are_not_advertised(self):
+        # 전역 스킬 폴더는 샌드박스 밖이라 read_file로 읽을 수 없다.
+        d = self._dir_skill(self.global_skills, "run-tests")
+        with open(os.path.join(d, "template.txt"), "w") as f:
+            f.write("x")
+        self.assertNotIn("참고 파일", load_skill("run-tests"))
+
+    def test_long_listing_is_capped(self):
+        d = self._dir_skill(self.project_skills, "run-tests")
+        for i in range(30):
+            open(os.path.join(d, f"f{i:02d}.txt"), "w").close()
+        self.assertIn("외 10개", load_skill("run-tests"))
+
+
+class CreateSkillTests(SkillsTestCase):
+    def test_creates_template_that_discover_reports_as_valid(self):
+        path = create_skill("deploy")
+        self.assertTrue(path.startswith(os.path.realpath(self.project_skills)))
+        skills, errors = discover_skills()
+        self.assertEqual(errors, [])
+        self.assertIn("deploy", skills)
+
+    def test_global_scope_uses_global_dir(self):
+        self.assertTrue(create_skill("deploy", "global").startswith(self.global_skills))
+
+    def test_refuses_to_overwrite_existing(self):
+        create_skill("deploy")
+        with self.assertRaises(SkillError):
+            create_skill("deploy")
+
+    def test_refuses_when_directory_form_exists(self):
+        os.makedirs(os.path.join(self.project_skills, "deploy"))
+        with open(os.path.join(self.project_skills, "deploy", "SKILL.md"), "w") as f:
+            f.write(VALID_SKILL)
+        with self.assertRaises(SkillError):
+            create_skill("deploy")
+
+    def test_rejects_unsafe_names(self):
+        for bad in ("", "../evil", "a b", "-x", "Upper", "a/b"):
+            with self.assertRaises(SkillError, msg=bad):
+                create_skill(bad)
 
 
 if __name__ == "__main__":

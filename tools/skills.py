@@ -11,6 +11,7 @@ mogrid는 무료 티어 모델 위에서 돌고, 시스템 프롬프트는 매 �
 """
 
 import os
+import re
 
 from tools.file_tools import ToolError
 from tools.sandbox import project_root
@@ -29,6 +30,69 @@ GLOBAL_SKILLS_DIR_ENV = "MOGRID_SKILLS_DIR"
 MAX_SKILL_BODY_CHARS = 8000
 
 SKILL_FILE_NAME = "SKILL.md"
+
+# 스킬 이름은 파일/폴더 이름이자 load_skill 인자라서, 공백이나 경로 구분자가 섞이면 안 된다.
+_SKILL_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# 디렉터리 형태 스킬의 참고 파일 목록이 프롬프트(history)를 불리지 않게 상한을 둔다.
+MAX_LISTED_REFERENCE_FILES = 20
+
+SKILL_TEMPLATE = """---
+description: TODO - 이 스킬을 언제 불러야 하는지 한 줄로 (모델이 이 줄만 보고 고른다)
+---
+
+TODO - 모델이 그대로 따를 절차를 적는다.
+
+1. 먼저 할 일
+2. 그다음 할 일
+3. 끝났을 때 보고할 내용
+"""
+
+
+def create_skill(name: str, scope: str = "project") -> str:
+    """빈 스킬 템플릿을 만들고 경로를 돌려준다. 이미 있는 스킬은 덮어쓰지 않는다."""
+    if not _SKILL_NAME_PATTERN.match(name or ""):
+        raise SkillError(
+            f"스킬 이름은 영문 소문자/숫자/하이픈만 쓸 수 있고 하이픈으로 시작할 수 없습니다: {name!r}"
+        )
+    if scope not in ("project", "global"):
+        raise SkillError(f"scope는 project 또는 global이어야 합니다: {scope}")
+    directory = project_skills_dir() if scope == "project" else global_skills_dir()
+    path = os.path.join(directory, f"{name}.md")
+    # 두 형태 중 어느 쪽이든 이미 있으면 거절한다 — 같은 이름이 둘이면 어느 게 읽힐지 모호하다.
+    for existing in (path, os.path.join(directory, name, SKILL_FILE_NAME)):
+        if os.path.exists(existing):
+            raise SkillError(f"이미 있는 스킬입니다: {existing}")
+    try:
+        os.makedirs(directory, exist_ok=True)
+        with open(path, "x", encoding="utf-8") as f:
+            f.write(SKILL_TEMPLATE)
+    except OSError as e:
+        raise SkillError(f"스킬 파일을 만들지 못했습니다: {path} ({e})")
+    return path
+
+
+def _reference_files_note(skill: "Skill") -> str:
+    """`<name>/SKILL.md` 형태의 스킬 옆에 있는 참고 파일을 모델에게 알려준다.
+
+    알려주지 않으면 모델은 그 파일들이 있는지조차 모른다. 프로젝트 스킬만 해당한다 — 전역
+    스킬 폴더는 프로젝트 샌드박스 밖이라 read_file로 읽을 수 없는 경로를 알려주는 건 헛스텝만 부른다.
+    """
+    if skill.source != "project" or os.path.basename(skill.path) != SKILL_FILE_NAME:
+        return ""
+    skill_dir = os.path.dirname(skill.path)
+    root = project_root()
+    found = []
+    for current, dirs, files in os.walk(skill_dir):
+        dirs.sort()
+        for name in sorted(files):
+            full = os.path.join(current, name)
+            if full != skill.path:
+                found.append(os.path.relpath(full, root))
+    if not found:
+        return ""
+    shown = found[:MAX_LISTED_REFERENCE_FILES]
+    more = f"\n(외 {len(found) - len(shown)}개)" if len(found) > len(shown) else ""
+    return "\n\n[이 스킬의 참고 파일 — 필요하면 read_file로 읽어라]\n" + "\n".join(shown) + more
 
 
 class SkillError(ToolError):
@@ -184,4 +248,4 @@ def load_skill(name: str) -> str:
         available = ", ".join(sorted(skills)) or "(없음)"
         raise SkillError(f"'{name}' 스킬을 찾을 수 없습니다. 사용 가능한 스킬: {available}")
 
-    return f"[스킬: {skill.name}]\n{skill.body}"
+    return f"[스킬: {skill.name}]\n{skill.body}{_reference_files_note(skill)}"
