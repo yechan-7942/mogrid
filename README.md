@@ -83,10 +83,10 @@ mogrid skills new 이름  # 스킬 템플릿 생성 (--global이면 전역)
 mogrid undo            # 마지막 작업이 바꾼 파일을 작업 전 상태로 복구
 mogrid sessions        # 프로젝트별 저장된 세션 목록 (delete <이름>으로 삭제)
 mogrid smoke           # 각 provider를 실제로 한 번 호출해 tool 호출 JSON 형식으로 답하는지 점검
-mogrid eval            # 고정 작업 세트로 에이전트 품질 점검 (실제 LLM 호출)
+mogrid eval [작업...]  # 고정 작업 세트로 에이전트 품질 점검 (실제 LLM 호출, 작업 이름으로 일부만 실행)
 ```
 
-`undo`, `sessions`는 대화형 모드에서도 같은 이름으로 쓸 수 있다.
+`status`, `skills`, `skills new`, `undo`, `sessions`는 대화형 모드에서도 같은 이름으로 쓸 수 있고, 대화형 모드에서 `reset`은 현재 프로젝트의 세션 기록을 비운다.
 
 대화형 모드로 들어가면 환영 배너에서 provider 설정 현황과 현재 작업 디렉터리를
 보여준다. `check-models`는 각 provider의 `/models` 목록을 실제로 조회해서 코드에
@@ -155,6 +155,9 @@ notes.txt에 한 줄을 추가했고, git status로 반영된 것을 확인했�
 |---|---|
 | `MOGRID_AUTO_VERIFY=1` | 파일을 고친 뒤 최종 답변 전에 테스트를 자동 실행(`package.json`의 test 스크립트, pytest 설정, `tests/`의 unittest를 감지). 실패하면 출력을 모델에게 돌려줘 고치게 한다(최대 3회). 실행은 일반 `run_command`와 같은 확인을 거친다. |
 | `MOGRID_VERIFY_COMMAND` | 자동 검증에 쓸 명령을 직접 지정(허용 명령어만). 설정하면 `MOGRID_AUTO_VERIFY` 없이도 켜진다. |
+| `MOGRID_AUTO_APPROVE=1` | 한 번 실행 모드에서 `--yes`와 같다(`run_command`·덮어쓰기 확인 생략). |
+| `MOGRID_PROJECT_ROOT` | 작업 샌드박스와 세션/undo 저장 기준이 되는 프로젝트 루트(기본: 현재 디렉터리). |
+| `MOGRID_CODEX_BIN` / `MOGRID_CODEX_MODEL` | codex CLI 실행 파일 경로 / 사용할 모델 지정. |
 
 프로젝트 루트에 `MOGRID.md`를 두면 그 내용(최대 2000자)이 항상 시스템 프롬프트에 실린다 — 코딩
 규칙, 테스트 방법처럼 매번 적용돼야 하는 지침용이다. 매 스텝 재전송되므로 짧게 쓸 것. 스킬처럼 남이
