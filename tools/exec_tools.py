@@ -6,7 +6,7 @@ import time
 import uuid
 
 from tools.file_tools import ToolError
-from tools.sandbox import PROJECT_ROOT_ENV, PathEscapesProjectRoot
+from tools.sandbox import PROJECT_ROOT_ENV, PathEscapesProjectRoot  # noqa: F401 (테스트가 여기서 import)
 from tools.sandbox import resolve_path as _sandbox_resolve_path
 
 ALLOWED_COMMANDS = {

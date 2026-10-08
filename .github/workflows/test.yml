@@ -9,14 +9,20 @@ on:
 jobs:
   unittest:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - run: pip install -r requirements.txt
+
+      # 미사용 import, 정의되지 않은 이름, 문법 오류만 잡는다(스타일 규칙은 일부러 제외).
+      - run: pip install ruff && ruff check . --select F,E9
 
       - run: python -m unittest discover -s tests -t . -v
 

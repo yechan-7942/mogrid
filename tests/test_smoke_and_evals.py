@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from agent_loop.loop import AgentLoopError
 from evals.run_evals import run_eval_task, run_evals
-from evals.tasks import TASKS, EvalTask
+from evals.tasks import TASKS
 from router.smoke import run_smoke_tests, smoke_test_provider
 from tools.sandbox import PROJECT_ROOT_ENV
 
