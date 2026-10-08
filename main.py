@@ -452,26 +452,32 @@ def run_interactive() -> None:
             save_session_safely(session_history)
 
 
-def main() -> None:
-    if len(sys.argv) >= 2 and sys.argv[1] == "setup":
+def run_subcommand(argv: list[str]) -> int | None:
+    """서브커맨드면 실행하고 종료 코드를, 아니면 None을 돌려준다(작업 설명으로 취급)."""
+    if not argv:
+        return None
+    name, rest = argv[0], argv[1:]
+    if name == "setup":
         run_setup()
-        return
-    if len(sys.argv) >= 2 and sys.argv[1] == "check-models":
-        sys.exit(run_check_models())
-    if len(sys.argv) >= 2 and sys.argv[1] == "status":
-        sys.exit(run_status())
-    if len(sys.argv) >= 3 and sys.argv[1] == "skills" and sys.argv[2] == "new":
-        sys.exit(run_skills_new(sys.argv[3:]))
-    if len(sys.argv) >= 2 and sys.argv[1] == "skills":
-        sys.exit(run_skills())
-    if len(sys.argv) >= 2 and sys.argv[1] == "smoke":
-        sys.exit(run_smoke())
-    if len(sys.argv) >= 2 and sys.argv[1] == "eval":
-        sys.exit(run_eval(sys.argv[2:]))
-    if len(sys.argv) >= 2 and sys.argv[1] == "sessions":
-        sys.exit(run_sessions(sys.argv[2:]))
-    if len(sys.argv) >= 2 and sys.argv[1] == "undo":
-        sys.exit(run_undo())
+        return 0
+    if name == "skills":
+        return run_skills_new(rest[1:]) if rest[:1] == ["new"] else run_skills()
+    simple = {
+        "check-models": lambda: run_check_models(),
+        "status": lambda: run_status(),
+        "smoke": lambda: run_smoke(),
+        "undo": lambda: run_undo(),
+        "eval": lambda: run_eval(rest),
+        "sessions": lambda: run_sessions(rest),
+    }
+    handler = simple.get(name)
+    return handler() if handler else None
+
+
+def main() -> None:
+    code = run_subcommand(sys.argv[1:])
+    if code is not None:
+        sys.exit(code)
 
     parser = argparse.ArgumentParser(
         prog="mogrid",

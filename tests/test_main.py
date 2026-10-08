@@ -18,6 +18,7 @@ from main import (
     run_check_models,
     run_setup,
     run_status,
+    run_subcommand,
     run_task,
     summarize_session_if_needed,
 )
@@ -281,6 +282,36 @@ class SummarizeSessionIfNeededTests(unittest.TestCase):
         self.assertEqual(result, entries[-MAX_SESSION_ENTRIES:])
         for entry in result:
             self.assertFalse(entry.startswith(SUMMARY_PREFIX))
+
+
+class RunSubcommandTest(unittest.TestCase):
+    def test_returns_none_for_plain_task_or_empty(self):
+        self.assertIsNone(run_subcommand([]))
+        self.assertIsNone(run_subcommand(["README 고쳐줘"]))
+        self.assertIsNone(run_subcommand(["--yes"]))
+
+    def test_dispatches_status_and_returns_its_exit_code(self):
+        with patch("main.run_status", return_value=3) as mock_status:
+            self.assertEqual(run_subcommand(["status"]), 3)
+        mock_status.assert_called_once_with()
+
+    def test_skills_new_gets_remaining_args(self):
+        with patch("main.run_skills_new", return_value=0) as mock_new:
+            self.assertEqual(run_subcommand(["skills", "new", "foo", "--global"]), 0)
+        mock_new.assert_called_once_with(["foo", "--global"])
+
+    def test_plain_skills_lists(self):
+        with patch("main.run_skills", return_value=0) as mock_skills:
+            self.assertEqual(run_subcommand(["skills"]), 0)
+        mock_skills.assert_called_once_with()
+
+    def test_eval_and_sessions_receive_args(self):
+        with patch("main.run_eval", return_value=0) as mock_eval:
+            run_subcommand(["eval", "fix-bug"])
+        mock_eval.assert_called_once_with(["fix-bug"])
+        with patch("main.run_sessions", return_value=0) as mock_sessions:
+            run_subcommand(["sessions", "delete", "x"])
+        mock_sessions.assert_called_once_with(["delete", "x"])
 
 
 if __name__ == "__main__":
