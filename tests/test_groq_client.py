@@ -22,6 +22,22 @@ class CallGroqTests(unittest.TestCase):
         self.assertEqual(call_groq("안녕"), "안녕하세요")
 
     @patch("router.groq_client.requests.post")
+    def test_tool_use_failed_is_retried_once(self, mock_post):
+        mock_post.side_effect = [
+            FakeResponse(400, text='{"error":{"code":"tool_use_failed"}}'),
+            FakeResponse(200, {"choices": [{"message": {"content": "ok"}}]}),
+        ]
+        self.assertEqual(call_groq("안녕"), "ok")
+        self.assertEqual(mock_post.call_count, 2)
+
+    @patch("router.groq_client.requests.post")
+    def test_tool_use_failed_twice_raises(self, mock_post):
+        mock_post.return_value = FakeResponse(400, text='{"error":{"code":"tool_use_failed"}}')
+        with self.assertRaises(GroqError):
+            call_groq("안녕")
+        self.assertEqual(mock_post.call_count, 2)
+
+    @patch("router.groq_client.requests.post")
     def test_timeout_raises_groq_error(self, mock_post):
         mock_post.side_effect = requests.exceptions.Timeout()
         with self.assertRaises(GroqError):
