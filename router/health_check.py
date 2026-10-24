@@ -4,6 +4,7 @@ import subprocess
 import requests
 from dotenv import load_dotenv
 
+from router.agy_client import DEFAULT_MODEL as AGY_DEFAULT_MODEL
 from router.codex_client import CODEX_BIN
 from router.gemini_client import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
 from router.groq_client import DEFAULT_MODEL as GROQ_DEFAULT_MODEL
@@ -196,6 +197,24 @@ def check_codex() -> CheckResult:
     return "Codex CLI", "ok", (result.stdout or "").strip() or "로그인됨"
 
 
+def check_agy() -> CheckResult:
+    binary = os.getenv("MOGRID_AGY_BIN", "agy")
+    model = os.getenv("MOGRID_AGY_MODEL", AGY_DEFAULT_MODEL)
+    try:
+        result = subprocess.run([binary, "models"], capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        return "Antigravity CLI", "skipped", f"agy CLI('{binary}')가 설치되어 있지 않음"
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return "Antigravity CLI", "error", f"agy 모델 조회 실패: {e}"
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        return "Antigravity CLI", "error", f"agy 모델 조회 실패: {detail}"
+    models = {line.split()[0] for line in result.stdout.splitlines() if line.strip()}
+    if model in models:
+        return "Antigravity CLI", "ok", f"{model} 모델 목록에 있음 (실제 호출 보장 아님)"
+    return "Antigravity CLI", "missing", f"{model}이 모델 목록에 없음 (`agy models` 확인)"
+
+
 ALL_CHECKS = (
     check_groq,
     check_gemini,
@@ -204,6 +223,7 @@ ALL_CHECKS = (
     check_nvidia,
     check_ollama,
     check_codex,
+    check_agy,
 )
 
 

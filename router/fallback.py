@@ -1,3 +1,4 @@
+from router.agy_client import AgyError, call_agy
 from router.codex_client import CodexError, call_codex
 from router.gemini_client import GeminiError, call_gemini
 from router.groq_client import GroqError, call_groq
@@ -12,6 +13,7 @@ PROVIDERS = [
     ("gemini", call_gemini, GeminiError),
     ("openrouter", call_openrouter, OpenRouterError),
     ("mistral", call_mistral, MistralError),
+    ("agy", call_agy, AgyError),
     # codex는 체인 중간에 둔다. 앞의 넷(무료 API)보다는 아껴 써야 하지만 — 유일하게
     # 무료 티어가 아니라 ChatGPT의 에이전트 할당량을 깎는다 — 뒤의 둘보다는 먼저
     # 닿는 게 낫다: nvidia는 목록에 있는 모델이 404를 내는 일이 잦고, ollama는 콜드
@@ -36,7 +38,8 @@ _rotation = 0
 # 사용자의 ChatGPT 할당량을 깎으므로, 시작점으로는 뽑지 않는다 — 안 그러면 앞의 무료
 # provider들이 멀쩡한데도 7번에 한 번은 유료 자원을 먼저 쓰게 된다. 체인에서 빼는 게
 # 아니라 시작점 후보에서만 빼는 것이라, 앞의 provider들이 실패하면 여전히 codex로 넘어간다.
-ROTATION_EXCLUDED = {"codex"}
+# agy 역시 사용자가 로그인한 계정의 할당량을 사용하므로 시작점에서는 제외한다.
+ROTATION_EXCLUDED = {"codex", "agy"}
 
 
 def _reset_rotation() -> None:

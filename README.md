@@ -2,7 +2,7 @@
 
 
 무료 LLM API(Groq, Gemini, OpenRouter, Mistral, NVIDIA NIM) + 로컬 LLM(Ollama) + 로컬
-codex CLI를 여러 개 묶은 CLI 에이전트. 터미널에서 할 일을 말로 던지면 Claude Code처럼 실제 파일을 직접
+codex CLI와 Antigravity(`agy`) CLI를 여러 개 묶은 CLI 에이전트. 터미널에서 할 일을 말로 던지면 Claude Code처럼 실제 파일을 직접
 읽고 수정하면서 작업을 이어간다. provider 하나가 막히면 알아서 다음 걸로 넘어가는
 폴백 라우터가 이 프로젝트의 핵심이다.
 
@@ -22,7 +22,7 @@ codex CLI를 여러 개 묶은 CLI 에이전트. 터미널에서 할 일을 말�
    진짜로 파일이 바뀐다. 실행 결과는 다시 모델에 넘겨서 다음 스텝으로 이어간다.
 3. provider 하나가 실패(타임아웃, 빈 응답, 서버 에러 등)하면 라우터가 자동으로
    다음 provider로 전환한다:
-   `groq → gemini → openrouter → mistral → codex → nvidia → ollama`
+   `groq → gemini → openrouter → mistral → agy → codex → nvidia → ollama`
    NVIDIA는 여기서 한 겹 더 들어가서, provider를 포기하기 전에 같은 키로 쓸 수 있는
    무료 모델 여러 개를 순서대로 먼저 시도한다. 폴백으로 복구되는 실패는 화면에
    찍지 않고 조용히 넘어간다 — 기록은 `mogrid status`에 남는다.
@@ -157,6 +157,7 @@ notes.txt에 한 줄을 추가했고, git status로 반영된 것을 확인했�
 | `MOGRID_VERIFY_COMMAND` | 자동 검증에 쓸 명령을 직접 지정(허용 명령어만). 설정하면 `MOGRID_AUTO_VERIFY` 없이도 켜진다. |
 | `MOGRID_AUTO_APPROVE=1` | 한 번 실행 모드에서 `--yes`와 같다(`run_command`·덮어쓰기 확인 생략). |
 | `MOGRID_PROJECT_ROOT` | 작업 샌드박스와 세션/undo 저장 기준이 되는 프로젝트 루트(기본: 현재 디렉터리). |
+| `MOGRID_AGY_BIN` / `MOGRID_AGY_MODEL` | agy CLI 경로 / 모델(기본 `gemini-3.8-flash-low`). |
 | `MOGRID_CODEX_BIN` / `MOGRID_CODEX_MODEL` | codex CLI 실행 파일 경로 / 사용할 모델 지정. |
 
 프로젝트 루트에 `MOGRID.md`를 두면 그 내용(최대 2000자)이 항상 시스템 프롬프트에 실린다 — 코딩
@@ -273,3 +274,9 @@ python3 -m unittest discover -s tests -t .
   nvidia와 콜드 스타트가 느린 ollama보다는 앞인 체인 중간에 두었다. mogrid에는
   자체 tool 루프가 있으므로 codex는 파일을 건드릴 수 없는 read-only 샌드박스에서
   순수 텍스트 생성기로만 쓴다.
+
+- Antigravity는 설치된 `agy` CLI의 기존 로그인을 사용한다. 별도 API 키는 필요 없다.
+  `agy models`로 모델 목록을 확인하고 `MOGRID_AGY_MODEL`로 선택할 수 있다.
+  빈 임시 폴더에서 `--mode plan --sandbox`로 호출한다. 계정 할당량을 사용하므로
+  codex와 함께 자동 순환의 시작점에서는 제외하고, 앞선 provider가 실패하면 사용한다.
+  현재 CLI는 프롬프트를 인자로 받으므로 OS 인자 길이 제한을 넘으면 다음 provider로 전환한다.

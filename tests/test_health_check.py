@@ -181,7 +181,7 @@ class RunAllChecksTests(unittest.TestCase):
         providers = [r[0] for r in results]
         self.assertEqual(
             providers,
-            ["Groq", "Gemini", "OpenRouter", "Mistral", "NVIDIA NIM", "Ollama", "Codex CLI"],
+            ["Groq", "Gemini", "OpenRouter", "Mistral", "NVIDIA NIM", "Ollama", "Codex CLI", "Antigravity CLI"],
         )
 
 
