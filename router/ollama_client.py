@@ -21,10 +21,8 @@ def call_ollama(prompt: str, model: str = DEFAULT_MODEL, timeout: int = 300) -> 
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        # Qwen3.5 같은 hybrid-thinking 모델이 <think>...</think> 추론 블록을 content에
-        # 그대로 섞어 반환해서 JSON 파싱이 깨진다. think=false로 끄면 추론은 별도
-        # reasoning 필드로 빠지고 content는 최종 답변만 깔끔하게 남는다.
-        "think": False,
+        # OpenAI 호환 엔드포인트에서는 reasoning_effort로 추론 출력을 끈다.
+        "reasoning_effort": "none",
     }
 
     try:

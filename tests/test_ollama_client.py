@@ -16,13 +16,13 @@ class CallOllamaTests(unittest.TestCase):
         self.assertEqual(call_ollama("안녕"), "안녕하세요")
 
     @patch("router.ollama_client.requests.post")
-    def test_sends_think_false_to_avoid_leaking_reasoning_into_content(self, mock_post):
+    def test_disables_thinking_through_openai_compatible_field(self, mock_post):
         mock_post.return_value = FakeResponse(
             200, {"choices": [{"message": {"content": "안녕하세요"}}]}
         )
         call_ollama("안녕")
         sent_payload = mock_post.call_args.kwargs["json"]
-        self.assertEqual(sent_payload["think"], False)
+        self.assertEqual(sent_payload["reasoning_effort"], "none")
 
     @patch("router.ollama_client.requests.post")
     def test_empty_content_raises_ollama_error(self, mock_post):
