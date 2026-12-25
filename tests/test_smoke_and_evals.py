@@ -2,12 +2,14 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from agent_loop.loop import AgentLoopError
 from evals.run_evals import run_eval_task, run_evals
 from evals.tasks import TASKS
 from router.smoke import run_smoke_tests, smoke_test_provider
+from tools.registry import call_tool
 from tools.sandbox import PROJECT_ROOT_ENV
 
 
@@ -67,6 +69,17 @@ class EvalTaskDefinitionTests(unittest.TestCase):
                 ok, _ = task.check(root)
                 self.assertFalse(ok, task.name)
 
+    def test_fix_bug_checks_the_expected_edit_without_executing_source(self):
+        task = next(task for task in TASKS if task.name == "fix-bug")
+        fixed = "def average(values):\n    return sum(values) / (len(values))\n"
+        with tempfile.TemporaryDirectory() as root, patch("evals.tasks.exec", create=True) as execute:
+            path = Path(root) / "mathutil.py"
+            path.write_text("# fixed\n" + fixed, encoding="utf-8")
+            self.assertTrue(task.check(root)[0])
+            path.write_text("raise RuntimeError()\n" + fixed, encoding="utf-8")
+            self.assertFalse(task.check(root)[0])
+            execute.assert_not_called()
+
 
 class RunEvalTests(unittest.TestCase):
     def test_agent_failure_is_reported_as_failed_task(self):
@@ -78,7 +91,7 @@ class RunEvalTests(unittest.TestCase):
     def test_passing_check_is_reported_and_runs_in_isolated_root(self):
         seen = {}
 
-        def fake_agent(prompt, confirm=None):
+        def fake_agent(prompt, *, allowed_tools):
             root = os.environ[PROJECT_ROOT_ENV]
             seen["root"] = root
             with open(os.path.join(root, "hello.txt"), "w", encoding="utf-8") as f:
@@ -94,3 +107,32 @@ class RunEvalTests(unittest.TestCase):
         with patch("evals.run_evals.run_eval_task", return_value=(True, "", 0.0)):
             results = run_evals(["create-file"])
         self.assertEqual([r[0] for r in results], ["create-file"])
+
+    def test_eval_blocks_process_tools_and_auto_verification(self):
+        responses = [
+            {"tool": "run_command", "args": {"command": "python3 -V"}},
+            {"tool": "start_process", "args": {"command": "python3 -V"}},
+            {"tool": "write_file", "args": {"path": "hello.txt", "content": "안녕하세요"}},
+            {"final": "완료"},
+        ]
+        with (
+            patch.dict(os.environ, {
+                "MOGRID_VERIFY_COMMAND": "python3 -V",
+                "MOGRID_AUTO_APPROVE_COMMANDS": "1",
+                "MOGRID_MAX_STEPS": "5",
+            }),
+            patch("agent_loop.loop.call_llm", side_effect=map(json.dumps, responses)) as llm,
+            patch("agent_loop.loop.call_tool", wraps=call_tool) as dispatch,
+            patch("agent_loop.loop.discover_skills") as discover_skills,
+            patch("agent_loop.loop.detect_verify_command") as detect_verify,
+        ):
+            ok, _, _ = run_eval_task(TASKS[0])
+
+        self.assertTrue(ok)
+        dispatch.assert_called_once_with("write_file", responses[2]["args"])
+        discover_skills.assert_not_called()
+        detect_verify.assert_not_called()
+        first_prompt = llm.call_args_list[0].args[0]
+        for name in ("run_command", "start_process", "load_skill"):
+            self.assertNotIn(name, first_prompt)
+        self.assertIn("사용할 수 없는 tool입니다", llm.call_args_list[1].args[0])

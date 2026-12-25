@@ -3,6 +3,8 @@ import os
 import requests
 from dotenv import load_dotenv
 
+from router.http_retry import post_with_retry
+
 load_dotenv()
 
 MISTRAL_API_URL = "https://api.mistral.ai/v1/chat/completions"
@@ -28,7 +30,7 @@ def call_mistral(prompt: str, model: str = DEFAULT_MODEL, timeout: int = 30) -> 
     }
 
     try:
-        response = requests.post(
+        response = post_with_retry(
             MISTRAL_API_URL, headers=headers, json=payload, timeout=timeout
         )
     except requests.exceptions.Timeout:

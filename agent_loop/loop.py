@@ -188,10 +188,20 @@ class AgentLoopError(Exception):
     pass
 
 
-def build_system_prompt(skill_index: str = "", project_context: str = "") -> str:
+def build_system_prompt(
+    skill_index: str = "",
+    project_context: str = "",
+    *,
+    allowed_tools: frozenset[str] | None = None,
+) -> str:
     # 스킬이 하나도 없으면 load_skill 자체를 목록에서 뺀다. 남겨두면 약한 모델이 "있으니까
     # 일단 불러보는" 헛스텝을 쓰고, 설명글만큼의 토큰도 매 스텝 낭비된다.
     schemas = TOOL_SCHEMAS if skill_index else [t for t in TOOL_SCHEMAS if t["name"] != "load_skill"]
+    if allowed_tools is not None:
+        schemas = [t for t in schemas if t["name"] in allowed_tools]
+    available_tools = {t["name"] for t in schemas}
+    if "load_skill" not in available_tools:
+        skill_index = ""
     tools_desc = "\n".join(
         f"- {t['name']}({', '.join(t['args'].keys())}): {t['description']}"
         for t in schemas
@@ -217,6 +227,26 @@ def build_system_prompt(skill_index: str = "", project_context: str = "") -> str
         "읽고, 거기 적힌 절차를 네 방식대로 바꾸지 말고 그대로 따라라. 관련된 스킬이 "
         "없으면 부르지 마라.\n"
         if skill_index
+        else ""
+    )
+    task_rule = (
+        "- 세 단계 이상 걸릴 작업은 시작할 때 update_task_list로 하위 작업 목록을 만들고, "
+        "하나 끝낼 때마다 그 항목만 completed로 바꿔 전체 목록을 다시 제출해라(일부만 보내지 "
+        "마라). 한두 스텝짜리 간단한 작업에는 쓰지 마라.\n"
+        if "update_task_list" in available_tools else ""
+    )
+    command_rule = (
+        "- 패키지 설치, 빌드, 테스트 실행, git 조작은 run_command로 해라. exit code가 0이 "
+        "아니거나 stderr가 있으면 실패로 간주하고 출력에서 원인을 찾아 다음 행동(파일 수정, "
+        "재실행 등)을 정해라. 허용되지 않은 명령어라는 에러는 다른 명령어로 우회하지 말고 "
+        "최종 답변에 보고해라.\n"
+        if "run_command" in available_tools else ""
+    )
+    process_rule = (
+        "- 서버, watch 모드처럼 스스로 끝나지 않는 명령은 run_command로 실행하면 항상 "
+        "타임아웃이니 start_process를 써라. 띄운 직후 성공이라고 보고하지 말고 check_process나 "
+        "curl로 실제로 살아있는지 확인한 뒤, 반드시 stop_process로 종료해라.\n"
+        if {"run_command", "start_process", "check_process", "stop_process"} <= available_tools
         else ""
     )
     # 규칙은 한 줄 = 한 규칙이 아니라 주제별로 묶는다. 이 프롬프트는 매 스텝 통째로
@@ -248,19 +278,11 @@ def build_system_prompt(skill_index: str = "", project_context: str = "") -> str
         "- 폴더가 없는 경로에 쓸 때만 make_dir를 먼저 써라. 작업 설명에 없는 폴더 구조를 "
         "임의로 만들지 말고, 경로가 이미 주어졌다면 그 경로에 바로 써라.\n"
         f"{skill_rule}"
-        "- 세 단계 이상 걸릴 작업은 시작할 때 update_task_list로 하위 작업 목록을 만들고, "
-        "하나 끝낼 때마다 그 항목만 completed로 바꿔 전체 목록을 다시 제출해라(일부만 보내지 "
-        "마라). 한두 스텝짜리 간단한 작업에는 쓰지 마라.\n"
+        f"{task_rule}"
         "- 직전 스텝과 동일한 tool/args를 다시 호출하지 마라. 필요한 정보를 다 확인했으면"
         "(파일이 없다는 것을 확인한 경우 포함) 같은 조사를 반복하지 말고 즉시 최종 답변으로 "
         "보고해라.\n"
-        "- 패키지 설치, 빌드, 테스트 실행, git 조작은 run_command로 해라. exit code가 0이 "
-        "아니거나 stderr가 있으면 실패로 간주하고 출력에서 원인을 찾아 다음 행동(파일 수정, "
-        "재실행 등)을 정해라. 허용되지 않은 명령어라는 에러는 다른 명령어로 우회하지 말고 "
-        "최종 답변에 보고해라.\n"
-        "- 서버, watch 모드처럼 스스로 끝나지 않는 명령은 run_command로 실행하면 항상 "
-        "타임아웃이니 start_process를 써라. 띄운 직후 성공이라고 보고하지 말고 check_process나 "
-        "curl로 실제로 살아있는지 확인한 뒤, 반드시 stop_process로 종료해라.\n\n"
+        f"{command_rule}{process_rule}\n"
         "매 턴마다 반드시 아래 두 형식 중 하나로만, JSON 객체 하나만 응답해라. "
         "설명이나 다른 텍스트를 절대 덧붙이지 마라.\n"
         '1) tool 호출: {"tool": "<tool 이름>", "args": {...}}\n'
@@ -359,12 +381,16 @@ def run_agent(
     max_steps: int | None = None,
     session_history: list[str] | None = None,
     confirm: Callable[[str], bool] | None = None,
+    *,
+    allowed_tools: frozenset[str] | None = None,
 ) -> str:
     if max_steps is None:
         max_steps = resolve_max_steps()
     # 스킬 탐색은 루프 밖에서 한 번만 한다 — 프롬프트는 매 스텝 다시 만들지만, 디스크를
     # 매 스텝 훑을 이유는 없다. (본문은 어차피 여기서 안 읽고 load_skill이 그때 읽는다.)
-    skills, skill_errors = discover_skills()
+    skills, skill_errors = (
+        discover_skills() if allowed_tools is None or "load_skill" in allowed_tools else ({}, [])
+    )
     for path, message in skill_errors:
         print(yellow(f"[skills] 건너뜀: {path} - {message}"))
     project_context, context_truncated = load_project_context()
@@ -376,7 +402,9 @@ def run_agent(
             ),
             file=sys.stderr,
         )
-    system_prompt = build_system_prompt(render_skill_index(skills), project_context)
+    system_prompt = build_system_prompt(
+        render_skill_index(skills), project_context, allowed_tools=allowed_tools
+    )
     history = []
     session_text = "\n\n".join(session_history) if session_history else "(없음)"
     reset_tasks()
@@ -384,7 +412,9 @@ def run_agent(
     last_call: tuple | None = None
     failed_calls: set = set()
     consecutive_failures = 0
-    verify_command = detect_verify_command() if auto_verify_enabled() else None
+    verify_command = None
+    if (allowed_tools is None or "run_command" in allowed_tools) and auto_verify_enabled():
+        verify_command = detect_verify_command()
     mutated_since_verify = False
     verify_rounds = 0
 
@@ -469,6 +499,13 @@ def run_agent(
 
             if "tool" in parsed:
                 tool_name = parsed["tool"]
+                if not isinstance(tool_name, str) or (
+                    allowed_tools is not None and tool_name not in allowed_tools
+                ):
+                    history.append(f"[{step}] 에러: 사용할 수 없는 tool입니다: {tool_name!r}")
+                    history = _cap_history(history)
+                    note_failure(step)
+                    continue
                 tool_args = parsed.get("args", {})
                 if not isinstance(tool_args, dict):
                     tool_args = {}
@@ -522,5 +559,6 @@ def run_agent(
         _progress_end()
         # 모델이 start_process로 띄운 서버를 stop_process로 못 끄고 작업이 끝나도
         # (성공/에러/스텝초과 무관) 프로세스가 고아로 남지 않게 항상 정리한다.
-        kill_all_processes()
+        if allowed_tools is None or "start_process" in allowed_tools:
+            kill_all_processes()
         end_run()

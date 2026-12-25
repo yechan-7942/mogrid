@@ -195,8 +195,7 @@ class RotationTests(UsageIsolatedTestCase):
 
 
 class RotationExclusionTests(UsageIsolatedTestCase):
-    """로테이션은 무료 자원끼리 부하를 나누는 장치라, 유료 자원(codex)은 시작점
-    후보에서 뺀다 — 앞의 무료 provider가 멀쩡한데 먼저 쓰이면 안 된다."""
+    """무료 자원이 먼저 시도되고, 계정 기반 CLI가 그 뒤를 잇는다."""
 
     def setUp(self):
         super().setUp()
@@ -229,19 +228,36 @@ class RotationExclusionTests(UsageIsolatedTestCase):
         self.assertNotIn("codex", calls)
         self.assertEqual(calls, ["free1", "free2"] * 3)
 
-    def test_excluded_provider_is_still_reached_on_failure(self):
+    def test_rotation_wraps_to_free_provider_before_account_provider(self):
+        calls = []
+        free1, codex, _ = self._providers(calls)
+
+        def fail(prompt: str) -> str:
+            calls.append("free2")
+            raise FakeProviderError("일부러 실패")
+
+        providers = [free1, ("free2", fail, FakeProviderError), codex]
+        fallback._rotation = 1
+        with patch("router.fallback.PROVIDERS", providers):
+            result = call_llm("안녕")
+        self.assertEqual(calls, ["free2", "free1"])
+        self.assertEqual(result, "free1-ok")
+
+    def test_account_provider_is_reached_after_all_free_providers_fail(self):
         calls = []
         providers = self._providers(calls)
 
-        def fail(prompt: str) -> str:
-            calls.append("free1")
-            raise FakeProviderError("일부러 실패")
+        def fail(name):
+            def call(prompt):
+                calls.append(name)
+                raise FakeProviderError("일부러 실패")
+            return call
 
-        providers[0] = ("free1", fail, FakeProviderError)
+        providers[0] = ("free1", fail("free1"), FakeProviderError)
+        providers[2] = ("free2", fail("free2"), FakeProviderError)
         with patch("router.fallback.PROVIDERS", providers):
             result = call_llm("안녕")
-        # 시작점에서만 빠질 뿐 체인에서 빠지는 게 아니다
-        self.assertEqual(calls, ["free1", "codex"])
+        self.assertEqual(calls, ["free1", "free2", "codex"])
         self.assertEqual(result, "codex-ok")
 
     def test_all_providers_excluded_falls_back_to_full_rotation(self):
@@ -254,7 +270,7 @@ class RotationExclusionTests(UsageIsolatedTestCase):
 
             return fn
 
-        with patch("router.fallback.ROTATION_EXCLUDED", {"a", "b"}):
+        with patch("router.fallback.ACCOUNT_PROVIDERS", {"a", "b"}):
             with patch(
                 "router.fallback.PROVIDERS",
                 [("a", make_fn("a"), FakeProviderError), ("b", make_fn("b"), FakeProviderError)],
@@ -293,12 +309,12 @@ class CircuitBreakerTests(UsageIsolatedTestCase):
             ("bad", make("bad", False), FakeProviderError),
             ("good", make("good", True), FakeProviderError),
         ]
-        with patch("router.fallback.PROVIDERS", providers), patch(
-            "router.fallback.ROTATION_EXCLUDED", {"good"}
-        ):
+        with patch("router.fallback.PROVIDERS", providers):
             for _ in range(3):
+                fallback._reset_rotation()
                 call_llm("x")
             order.clear()
+            fallback._reset_rotation()
             call_llm("x")
         # 임계값에 닿은 뒤에는 bad를 건너뛰고 good이 바로 응답한다.
         self.assertEqual(order, ["good"])

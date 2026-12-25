@@ -1,5 +1,6 @@
 # Mogrid
 
+[![CI](https://github.com/yechan-7942/mogrid/actions/workflows/test.yml/badge.svg)](https://github.com/yechan-7942/mogrid/actions/workflows/test.yml)
 
 무료 LLM API(Groq, Gemini, OpenRouter, Mistral, NVIDIA NIM) + 로컬 LLM(Ollama) + 로컬
 codex CLI와 Antigravity(`agy`) CLI를 여러 개 묶은 CLI 에이전트. 터미널에서 할 일을 말로 던지면 Claude Code처럼 실제 파일을 직접
@@ -20,12 +21,8 @@ codex CLI와 Antigravity(`agy`) CLI를 여러 개 묶은 CLI 에이전트. 터�
    읽고(`read_file`), 부분만 고치고(`edit_file`), 새로 쓰고(`write_file`), 검색하는
    (`search_files`) 등 파일 시스템을 직접 건드리는 tool들이라 "말로만 설명"하지 않고
    진짜로 파일이 바뀐다. 실행 결과는 다시 모델에 넘겨서 다음 스텝으로 이어간다.
-3. provider 하나가 실패(타임아웃, 빈 응답, 서버 에러 등)하면 라우터가 자동으로
-   다음 provider로 전환한다:
-   `groq → gemini → openrouter → mistral → agy → codex → nvidia → ollama`
-   NVIDIA는 여기서 한 겹 더 들어가서, provider를 포기하기 전에 같은 키로 쓸 수 있는
-   무료 모델 여러 개를 순서대로 먼저 시도한다. 폴백으로 복구되는 실패는 화면에
-   찍지 않고 조용히 넘어간다 — 기록은 `mogrid status`에 남는다.
+3. 타임아웃, 빈 응답, 서버 오류가 발생하면 라우터가 다음 provider로 전환한다.
+   시작점 순환과 429 처리 방식은 아래 [폴백 아키텍처](#폴백-아키텍처)에 정리되어 있다.
 4. `run_command`나 기존 파일 덮어쓰기처럼 되돌리기 어려운 행동은 실행 전에 확인을
    받는다.
 5. 세션 기록은 프로젝트 디렉토리별로 나눠서 저장하고, 너무 길어지면 통째로 자르는
@@ -37,7 +34,27 @@ codex CLI와 Antigravity(`agy`) CLI를 여러 개 묶은 CLI 에이전트. 터�
 7. 자주 하는 작업의 절차는 **스킬**(마크다운 파일)로 적어두면, 관련된 작업일 때
    모델이 알아서 불러다 그대로 따른다. 아래 [스킬](#스킬) 참고.
 
+## 폴백 아키텍처
+
+기본 순서는 `groq → gemini → openrouter → mistral → nvidia → ollama → agy → codex`다.
+프로세스 안에서 매 호출마다 무료 API와 로컬 Ollama 사이에서 시작점을 한 칸씩 돌린다.
+이 그룹이 모두 실패하면 계정 할당량을 쓰는 `agy`와 `codex`를 시도한다.
+3회 연속 실패한 provider는 10분간 같은 그룹의 맨 뒤로 보낸다. 호출 결과와 실패 사유는
+`mogrid status`에서 확인할 수 있다. 여러 프로세스의 사용량 갱신은 잠금으로 순서를
+맞추고, 완성된 JSON을 한 번에 교체해 읽는 중간에 파일이 잘리는 일을 막는다.
+
+| Provider | 기본 타임아웃과 재시도 |
+|---|---|
+| Groq, Gemini, OpenRouter, Mistral | HTTP 연결·읽기 타임아웃 기본 30초. 429의 `Retry-After`가 정수 `0` 또는 `1`초이고 시간 예산이 남으면 한 번 재시도한다. 재시도에는 남은 시간만 넘긴다. 그 외 429와 타임아웃은 다음 provider로 넘긴다. Groq의 `tool_use_failed`도 같은 재시도 1회를 사용한다. |
+| NVIDIA NIM | 연결 10초, 읽기 기본 60초. 429나 모델 오류가 발생하면 같은 키로 다음 모델을 순차 시도한다. 모델을 새로 시도할 수 있는 기본 예산은 150초다. 401이나 일반 연결 실패는 다음 provider로 넘긴다. |
+| Antigravity, Codex | CLI 서브프로세스마다 180초. |
+| Ollama | 콜드 스타트를 고려해 HTTP 연결·읽기 타임아웃 기본 300초. |
+
+HTTP 타임아웃은 연결과 읽기에 적용된다. 폴백 체인 전체의 소요 시간은 거친 provider의 응답 시간에 따라 달라진다.
+
 ## 설치
+
+**Python 3.10 이상**이 필요하다. CI는 Ubuntu에서 Python 3.10·3.12, Windows에서 3.12로 실행한다.
 
 ### 전역 설치 (어느 터미널, 어느 디렉터리에서든 `mogrid` 실행)
 
@@ -88,6 +105,10 @@ mogrid eval [작업...]  # 고정 작업 세트로 에이전트 품질 점검 (�
 
 `status`, `skills`, `skills new`, `undo`, `sessions`는 대화형 모드에서도 같은 이름으로 쓸 수 있고, 대화형 모드에서 `reset`은 현재 프로젝트의 세션 기록을 비운다.
 
+`mogrid eval`은 작업마다 임시 프로젝트를 만들고 모델에 파일 도구만 제공한다.
+명령 도구, 자동 검증, 스킬 읽기는 평가 중 비활성화한다. `fix-bug`는 분모 수정 여부를
+Python 구문 트리로 검사한다.
+
 대화형 모드로 들어가면 환영 배너에서 provider 설정 현황과 현재 작업 디렉터리를
 보여준다. `check-models`는 각 provider의 `/models` 목록을 실제로 조회해서 코드에
 적힌 기본 모델이 아직 살아있는지 확인한다(키가 없는 provider는 건너뛴다) — 무료
@@ -117,7 +138,6 @@ MOGRID_AUTO_APPROVE=1 mogrid "작업 설명"
 ```
 $ mogrid "notes.txt에 '리팩터링 아이디어: 세션 요약 개선' 한 줄을 추가하고 git status로 확인해줘"
 
-[groq 실패 → gemini로 전환]
 [tool] append_file(path="notes.txt", content="리팩터링 아이디어: 세션 요약 개선\n")
 [확인 필요] run_command 실행: git status
 계속하시겠습니까? [y/N]: y
@@ -216,7 +236,7 @@ $ mogrid "NVIDIA 말고 Together AI도 폴백에 추가해줘"
 | `agent_loop/` | 요청-응답-tool실행 루프, 세션 영속성/요약 |
 | `tools/` | 모델이 호출하는 파일 조작/명령 실행/작업 추적 tool들, 스킬 탐색/로드(`skills.py`), 되돌리기(`undo.py`), 위험 명령 판정(`risky_commands.py`), 자동 검증(`verify.py`) |
 | `tests/` | unittest 테스트 스위트 (provider별, tool별, agent_loop, session, skills) |
-| `evals/` | 고정 작업 세트 + 실행기 (`mogrid eval`) |
+| `evals/` | 고정 작업 세트 (`mogrid eval`)와 모의 라우터 벤치마크 |
 | `main.py` | CLI 진입점 (대화형 모드 / 한 번 실행 모드 / `setup` / `check-models` / `status` / `skills` / `undo` / `sessions` / `smoke` / `eval`) |
 | `.mogrid/skills/` | 이 저장소에서 쓰는 스킬 (작업 절차를 적어둔 마크다운) |
 | `banner.py` | 대화형 모드 시작 시 보여주는 환영 배너 |
@@ -227,10 +247,14 @@ $ mogrid "NVIDIA 말고 Together AI도 폴백에 추가해줘"
 
 ```bash
 python3 -m unittest discover -s tests -t .
+python3 -m evals.router_benchmark
 ```
 
-전부 `unittest.mock`으로 외부 API를 모킹해서, 실제 네트워크 호출이나 API 키 소모
-없이 돌아간다. push/PR마다 GitHub Actions에서도 동일하게 실행된다.
+단위 테스트는 외부 API를 모킹하며, GitHub Actions는 `main`의 push와 PR에서 같은
+테스트를 실행한다. 라우터 벤치마크는 고정 HTTP 응답과 가상 시간으로 Groq 단독과
+Groq → OpenRouter 폴백을 비교한다. 정상 응답, 타임아웃, 일시적·지속적 429, 전체
+실패 시나리오의 모의 지연, 호출 횟수, 최종 실패율을 출력한다. 두 명령 모두 네트워크
+연결과 API 키 없이 실행할 수 있다.
 
 ## 알려진 한계
 
@@ -268,15 +292,15 @@ python3 -m unittest discover -s tests -t .
   다른 provider보다 훨씬 크게 잡아뒀다.
 - codex는 HTTP API가 아니라 로컬에 설치된 `codex` CLI를 서브프로세스로 부른다.
   인증은 `codex login`으로 이미 해둔 ChatGPT 로그인을 그대로 쓰므로 API 키가
-  필요 없다. 설치나 로그인이 안 돼 있으면 그냥 건너뛴다. 다른 provider와 달리
-  무료 티어가 아니라 ChatGPT의 에이전트 할당량(Codex와 ChatGPT Work가 공유하는
-  풀. 일반 채팅 몫과는 별개)을 소모하므로 무료 API들보다는 뒤, 대신 실패가 잦은
-  nvidia와 콜드 스타트가 느린 ollama보다는 앞인 체인 중간에 두었다. mogrid에는
-  자체 tool 루프가 있으므로 codex는 파일을 건드릴 수 없는 read-only 샌드박스에서
-  순수 텍스트 생성기로만 쓴다.
+  필요 없다. 설치나 로그인이 안 돼 있으면 건너뛴다. ChatGPT의 에이전트 할당량을
+  사용한다. Mogrid는 자체 tool 루프를 쓰므로 codex는 읽기 전용 샌드박스에서 텍스트를
+  생성하는 역할만 한다.
 
 - Antigravity는 설치된 `agy` CLI의 기존 로그인을 사용한다. 별도 API 키는 필요 없다.
   `agy models`로 모델 목록을 확인하고 `MOGRID_AGY_MODEL`로 선택할 수 있다.
-  빈 임시 폴더에서 `--mode plan --sandbox`로 호출한다. 계정 할당량을 사용하므로
-  codex와 함께 자동 순환의 시작점에서는 제외하고, 앞선 provider가 실패하면 사용한다.
+  빈 임시 폴더에서 `--mode plan --sandbox`로 호출하고 계정 할당량을 사용한다.
   현재 CLI는 프롬프트를 인자로 받으므로 OS 인자 길이 제한을 넘으면 다음 provider로 전환한다.
+
+## 라이선스
+
+[MIT License](LICENSE).

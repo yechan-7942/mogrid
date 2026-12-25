@@ -3,6 +3,8 @@ import os
 import requests
 from dotenv import load_dotenv
 
+from router.http_retry import post_with_retry
+
 load_dotenv()
 
 # Gemini가 과거 generateContent에서 이 Interactions API로 스펙을 바꾼 전례가 있다.
@@ -28,7 +30,7 @@ def call_gemini(prompt: str, model: str = DEFAULT_MODEL, timeout: int = 30) -> s
     payload = {"model": model, "input": prompt}
 
     try:
-        response = requests.post(
+        response = post_with_retry(
             INTERACTIONS_URL, headers=headers, json=payload, timeout=timeout
         )
     except requests.exceptions.Timeout:

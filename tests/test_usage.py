@@ -1,7 +1,10 @@
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from router.usage import (
@@ -53,6 +56,15 @@ class SaveUsageTests(UsageTestCase):
         bad_path = os.path.join(self._tmpdir.name, "no-such-dir", "usage.json")
         with self.assertRaises(UsageError):
             save_usage({"groq": {}}, bad_path)
+
+    def test_failed_replace_preserves_existing_file(self):
+        old = {"groq": {"total_success": 1}}
+        save_usage(old, self.usage_path)
+        with patch("router.usage.os.replace", side_effect=OSError("replace failed")):
+            with self.assertRaises(UsageError):
+                save_usage({"groq": {"total_success": 2}}, self.usage_path)
+        self.assertEqual(load_usage(self.usage_path), old)
+        self.assertFalse(any(name.endswith(".tmp") for name in os.listdir(self._tmpdir.name)))
 
 
 class RecordSuccessAndFailureTests(UsageTestCase):
@@ -123,6 +135,40 @@ class RecordSuccessAndFailureTests(UsageTestCase):
         record_success("groq")  # 예외 없이 새로 시작해야 한다
         data = load_usage(self.usage_path)
         self.assertEqual(data["groq"]["total_success"], 1)
+
+    def test_read_error_does_not_overwrite_existing_file(self):
+        record_success("groq")
+        with (
+            patch("router.usage._read_usage", side_effect=PermissionError("read denied")),
+            patch("sys.stderr") as stderr,
+        ):
+            record_success("groq")
+        self.assertEqual(load_usage(self.usage_path)["groq"]["total_success"], 1)
+        self.assertIn("저장하지 못했습니다", stderr.write.call_args_list[0].args[0])
+
+    def test_concurrent_processes_preserve_counts_and_failure_streak(self):
+        script = (
+            "import sys\n"
+            "from router import usage\n"
+            "usage.USAGE_FILE = sys.argv[1]\n"
+            "for _ in range(20):\n"
+            "    usage.record_success('groq')\n"
+            "    usage.record_failure('gemini', 'timeout')\n"
+        )
+
+        def record_in_process(_):
+            return subprocess.run(
+                [sys.executable, "-c", script, self.usage_path],
+                capture_output=True, text=True, check=True, timeout=20,
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            for result in executor.map(record_in_process, range(4)):
+                self.assertEqual(result.stderr, "")
+        data = load_usage(self.usage_path)
+        self.assertEqual(data["groq"]["total_success"], 80)
+        self.assertEqual(data["gemini"]["total_fail"], 80)
+        self.assertEqual(data["gemini"]["consecutive_fail"], 80)
 
 
 if __name__ == "__main__":

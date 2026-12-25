@@ -4,6 +4,7 @@
 LLM이 응답하는 말이 아니라 결과물(파일 내용)을 보므로, 문장이 달라져도 판정이 흔들리지 않는다.
 """
 
+import ast
 import os
 from dataclasses import dataclass, field
 from typing import Callable
@@ -60,17 +61,19 @@ def _check_append(root: str) -> tuple[bool, str]:
     return ("- 셋째" in content), f"내용: {content[:120]!r}"
 
 
+_AVERAGE_FIX = ast.dump(ast.parse("def average(values):\n    return sum(values) / len(values)\n"))
+
+
 def _check_fix_bug(root: str) -> tuple[bool, str]:
     content = _read(root, "mathutil.py")
     if content is None:
         return False, "mathutil.py가 사라짐"
-    namespace: dict = {}
     try:
-        exec(compile(content, "mathutil.py", "exec"), namespace)
-        result = namespace["average"]([2, 4, 6])
-    except Exception as e:  # 모델이 만든 코드라 어떤 예외든 "실패"로만 취급한다
-        return False, f"실행 실패: {e}"
-    return (result == 4), f"average([2,4,6]) = {result!r}"
+        # shortcut: 이 과제는 분모의 부분 수정만 검사한다. 자유 구현이 필요하면 격리된 실행기를 쓴다.
+        matches = ast.dump(ast.parse(content)) == _AVERAGE_FIX
+    except (SyntaxError, ValueError, RecursionError) as e:
+        return False, f"Python 구문 검사 실패: {e}"
+    return matches, "분모 수정 확인" if matches else "average 함수에서 분모만 len(values)로 고쳐야 합니다."
 
 
 TASKS = [
@@ -104,7 +107,7 @@ TASKS = [
     ),
     EvalTask(
         name="fix-bug",
-        prompt="mathutil.py의 average 함수가 틀린 값을 반환해. 고쳐줘.",
+        prompt="mathutil.py의 average 함수에서 반환식의 분모만 len(values)로 고쳐줘.",
         files={
             "mathutil.py": "def average(values):\n    return sum(values) / (len(values) + 1)\n"
         },

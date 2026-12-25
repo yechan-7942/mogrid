@@ -3,13 +3,14 @@ import tempfile
 import time
 from unittest.mock import patch
 
+import tools.undo as undo
 from agent_loop.loop import AgentLoopError, run_agent
 from evals.tasks import TASKS, EvalTask
 from tools.sandbox import PROJECT_ROOT_ENV
-import tools.undo as undo
 
-# 실제 LLM을 호출하므로 호출 한도를 쓴다 — 사용자가 직접 `mogrid eval`로 돌릴 때만 실행된다.
-# 확인(confirm)은 임시 폴더 안에서만 일어나므로 전부 승인한다.
+EVAL_TOOLS = frozenset({
+    "list_files", "search_files", "read_file", "write_file", "edit_file", "append_file", "make_dir",
+})
 
 
 def run_eval_task(task: EvalTask) -> tuple[bool, str, float]:
@@ -25,7 +26,7 @@ def run_eval_task(task: EvalTask) -> tuple[bool, str, float]:
             undo, "UNDO_DIR", undo_dir
         ):
             try:
-                run_agent(task.prompt, confirm=lambda reason: True)
+                run_agent(task.prompt, allowed_tools=EVAL_TOOLS)
             except AgentLoopError as e:
                 return False, f"에이전트 실패: {str(e)[:200]}", time.monotonic() - started
             ok, detail = task.check(os.path.realpath(root))

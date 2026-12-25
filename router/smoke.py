@@ -4,7 +4,7 @@ from agent_loop.loop import AgentLoopError, extract_json
 from router.fallback import PROVIDERS
 
 # 단위 테스트는 전부 모킹이라 provider 쪽 API/모델 동작이 바뀌어도 통과한다. check-models는 모델이
-# "목록에 있는지"만 보고, 목록에 있어도 호출하면 404인 경우가 흔하다(CLAUDE.md). 이 점검은 실제로
+# "목록에 있는지"만 보고, 목록에 있어도 호출하면 404가 날 수 있다. 이 점검은 실제로
 # 한 번 호출해서 에이전트 루프가 요구하는 형식(tool 호출 JSON)으로 답하는지까지 본다.
 # 호출 한도를 쓰므로 사용자가 직접 실행할 때만 돌아간다(CI/테스트에 넣지 않는다).
 SMOKE_PROMPT = (
@@ -39,7 +39,7 @@ def smoke_test_provider(name: str, call_fn, error_cls) -> SmokeResult:
 
 
 def run_smoke_tests(providers=None) -> list[SmokeResult]:
-    # 순차로 돈다 — 짧은 시간에 병렬로 두드리면 503/401로 막히는 provider가 있다(CLAUDE.md).
+    # 일시적인 과부하나 호출 제한의 영향을 줄이기 위해 순차로 호출한다.
     results = []
     for name, call_fn, error_cls in providers if providers is not None else PROVIDERS:
         results.append(smoke_test_provider(name, call_fn, error_cls))

@@ -15,6 +15,7 @@ provider를 추가할 때는 아래 순서를 그대로 따른다. 하나라도 
 - 공개 함수는 `call_<이름>(prompt: str, model: str = DEFAULT_MODEL, timeout: int = 30) -> str`
   형태여야 한다. 다른 provider와 인터페이스가 같아야 폴백이 동작한다.
 - `DEFAULT_MODEL`을 모듈 상수로 둔다.
+- HTTP 호출에는 `router/http_retry.py`의 `post_with_retry()`를 재사용한다.
 - 아래 경우를 각각 **명시적으로** 처리한다 (silent fail 금지):
   키 없음 / Timeout / ConnectionError / 401 / 429 / 5xx / 그 외 비200 /
   응답 형식 이상 / content가 비어 있음(reasoning 모델이 답을 안 낸 경우).
@@ -54,4 +55,4 @@ python3 -m unittest discover -s tests -t .
 
 ## 7. 문서
 
-`CLAUDE.md`의 "프로젝트 목적" provider 목록과 "폴더 구조" router/ 설명을 갱신한다.
+`README.md`의 provider 목록과 폴백 아키텍처 설명을 갱신한다.

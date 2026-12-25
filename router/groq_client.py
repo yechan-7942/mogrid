@@ -3,11 +3,12 @@ import os
 import requests
 from dotenv import load_dotenv
 
+from router.http_retry import post_with_retry
+
 load_dotenv()
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_MODEL = "openai/gpt-oss-120b"
-TOOL_USE_FAILED_RETRIES = 1
 
 
 class GroqError(Exception):
@@ -28,22 +29,16 @@ def call_groq(prompt: str, model: str = DEFAULT_MODEL, timeout: int = 30) -> str
         "messages": [{"role": "user", "content": prompt}],
     }
 
-    # gpt-oss는 가끔 우리 JSON 프로토콜 대신 자체 tool 호출 형식으로 답해 Groq가 400
-    # (tool_use_failed)을 돌려준다. 확률적 실패라 같은 호출을 한 번만 다시 시도한다.
-    for attempt in range(TOOL_USE_FAILED_RETRIES + 1):
-        try:
-            response = requests.post(
-                GROQ_API_URL, headers=headers, json=payload, timeout=timeout
-            )
-        except requests.exceptions.Timeout:
-            raise GroqError(f"Groq 요청이 {timeout}초 내에 응답하지 않았습니다.")
-        except requests.exceptions.ConnectionError:
-            raise GroqError("Groq API에 연결할 수 없습니다. 네트워크 상태를 확인하세요.")
-        except requests.exceptions.RequestException as e:
-            raise GroqError(f"Groq 요청 중 알 수 없는 오류가 발생했습니다: {e}")
-        if response.status_code == 400 and "tool_use_failed" in response.text:
-            continue
-        break
+    try:
+        response = post_with_retry(
+            GROQ_API_URL, headers=headers, json=payload, timeout=timeout, retry_tool_use=True
+        )
+    except requests.exceptions.Timeout:
+        raise GroqError(f"Groq 요청이 {timeout}초 내에 응답하지 않았습니다.")
+    except requests.exceptions.ConnectionError:
+        raise GroqError("Groq API에 연결할 수 없습니다. 네트워크 상태를 확인하세요.")
+    except requests.exceptions.RequestException as e:
+        raise GroqError(f"Groq 요청 중 알 수 없는 오류가 발생했습니다: {e}")
 
     if response.status_code == 401:
         raise GroqError("GROQ_API_KEY가 유효하지 않습니다 (401 Unauthorized).")
