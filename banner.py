@@ -3,6 +3,7 @@ import shutil
 import unicodedata
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
+from pathlib import Path
 
 from colors import bold, cyan, dim
 
@@ -47,10 +48,11 @@ def _mogrid_version() -> str:
 
 
 def _abbreviate_home(path: str) -> str:
-    home = os.path.expanduser("~")
-    if path == home or path.startswith(home + os.sep):
-        return "~" + path[len(home):]
-    return path
+    try:
+        relative = Path(path).relative_to(Path.home())
+    except ValueError:
+        return path
+    return (Path("~") / relative).as_posix()
 
 
 def render_welcome_banner(user: str | None = None) -> str:

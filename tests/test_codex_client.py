@@ -1,3 +1,4 @@
+import os
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -43,7 +44,7 @@ class CallCodexTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-s") + 1], "read-only")
         workdir = cmd[cmd.index("-C") + 1]
         self.assertNotIn("danger-full-access", cmd)
-        self.assertTrue(workdir.startswith("/"))
+        self.assertTrue(os.path.isabs(workdir))
 
     @patch("router.codex_client.subprocess.run")
     def test_missing_cli_raises_codex_error(self, mock_run):
