@@ -5,7 +5,7 @@ import os
 import subprocess
 import tempfile
 
-DEFAULT_MODEL = "gemini-3.8-flash-low"
+DEFAULT_MODEL = "gemini-4-hydrogen-low"
 
 
 class AgyError(Exception):

@@ -8,7 +8,7 @@ from router.http_retry import post_with_retry
 load_dotenv()
 
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
-DEFAULT_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
+DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free"
 
 
 class OpenRouterError(Exception):

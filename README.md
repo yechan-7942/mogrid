@@ -177,7 +177,7 @@ notes.txt에 한 줄을 추가했고, git status로 반영된 것을 확인했�
 | `MOGRID_VERIFY_COMMAND` | 자동 검증에 쓸 명령을 직접 지정(허용 명령어만). 설정하면 `MOGRID_AUTO_VERIFY` 없이도 켜진다. |
 | `MOGRID_AUTO_APPROVE=1` | 한 번 실행 모드에서 `--yes`와 같다(`run_command`·덮어쓰기 확인 생략). |
 | `MOGRID_PROJECT_ROOT` | 작업 샌드박스와 세션/undo 저장 기준이 되는 프로젝트 루트(기본: 현재 디렉터리). |
-| `MOGRID_AGY_BIN` / `MOGRID_AGY_MODEL` | agy CLI 경로 / 모델(기본 `gemini-3.8-flash-low`). |
+| `MOGRID_AGY_BIN` / `MOGRID_AGY_MODEL` | agy CLI 경로 / 모델(기본 `gemini-4-hydrogen-low`). |
 | `MOGRID_CODEX_BIN` / `MOGRID_CODEX_MODEL` | codex CLI 실행 파일 경로 / 사용할 모델 지정. |
 
 프로젝트 루트에 `MOGRID.md`를 두면 그 내용(최대 2000자)이 항상 시스템 프롬프트에 실린다 — 코딩
